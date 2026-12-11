@@ -1,8 +1,69 @@
 import asyncio
 import os
+import struct
 import sys
+import zlib
 from pathlib import Path
+
 from astrbot.api import logger
+
+_PNG_SIGNATURE = b"\x89PNG\r\n\x1a\n"
+
+
+def _normalize_png_idat(image: bytes) -> bytes:
+    """Merge consecutive IDAT chunks without recompressing the image."""
+    if not image.startswith(_PNG_SIGNATURE):
+        raise RuntimeError("Playwright 没有返回 PNG 图片")
+
+    view = memoryview(image)
+    offset = len(_PNG_SIGNATURE)
+    idat_start = idat_end = 0
+    idat_count = 0
+    compressed = bytearray()
+    while offset + 12 <= len(image):
+        length, chunk_type = struct.unpack_from(">I4s", view, offset)
+        data_start = offset + 8
+        data_end = data_start + length
+        chunk_end = data_end + 4
+        if chunk_end > len(image) or not chunk_type.isalpha():
+            break
+        expected_crc = struct.unpack_from(">I", view, data_end)[0]
+        if zlib.crc32(view[offset + 4 : data_end]) != expected_crc:
+            break
+
+        if offset == len(_PNG_SIGNATURE):
+            if chunk_type != b"IHDR" or length != 13:
+                break
+        elif chunk_type == b"IHDR":
+            break
+
+        if chunk_type == b"IDAT":
+            if idat_count and offset != idat_end:
+                break
+            if not idat_count:
+                idat_start = offset
+            idat_end = chunk_end
+            idat_count += 1
+            compressed.extend(view[data_start:data_end])
+        elif chunk_type == b"IEND":
+            if length or chunk_end != len(image) or not compressed:
+                break
+            if idat_count == 1:
+                return image
+            crc = zlib.crc32(compressed, zlib.crc32(b"IDAT"))
+            return b"".join(
+                (
+                    view[:idat_start],
+                    struct.pack(">I4s", len(compressed), b"IDAT"),
+                    compressed,
+                    struct.pack(">I", crc),
+                    view[idat_end:],
+                )
+            )
+
+        offset = chunk_end
+
+    raise RuntimeError("Playwright 返回的 PNG 结构损坏")
 
 
 class NewsletterRenderer:
@@ -101,8 +162,7 @@ class NewsletterRenderer:
 
         if len(image) > 20 * 1024 * 1024:
             raise RuntimeError("渲染图片超过 20 MB 限制")
-        if not image.startswith(b"\x89PNG\r\n\x1a\n"):
-            raise RuntimeError("Playwright 没有返回 PNG 图片")
+        image = _normalize_png_idat(image)
 
         output_dir = self.data_dir / "rendered_newsletters"
         output_dir.mkdir(parents=True, exist_ok=True)
