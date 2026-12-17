@@ -33,11 +33,16 @@ class ProjectContractTests(unittest.TestCase):
         self.assertEqual(source["proxy_mode"], "bypass")
         self.assertTrue(source["allow_missing_link"])
 
-    def test_reuters_is_a_direct_rss_source(self):
-        settings = Settings()
-        source = next(item for item in settings.resolved_news_sources() if item["name"] == "Reuters")
-        self.assertEqual(source["mode"], "rss")
-        self.assertTrue(source["url"].startswith("https://feeds.reuters.com/"))
+    def test_public_feeds_have_no_article_fallback(self):
+        feeds = {s["public_feed"]: s for s in Settings().resolved_news_sources() if s.get("public_feed")}
+        self.assertEqual(set(feeds), {"reuters", "bloomberg", "wsj"})
+        self.assertEqual(feeds["reuters"]["mode"], "bluesky")
+        self.assertIn("actor=reuters.com", feeds["reuters"]["url"])
+        self.assertEqual(feeds["bloomberg"]["url"], "https://www.bloomberg.com/feeds/markets/news.rss")
+        self.assertEqual(feeds["wsj"]["url"], "https://feeds.content.dowjones.io/public/rss/WSJcomUSBusiness")
+        for feed in feeds.values():
+            self.assertTrue(feed["enabled"])
+            self.assertFalse(feed["fetch_full_content"])
 
     def test_default_news_sources_have_unique_names_and_valid_modes(self):
         sources = Settings.model_fields["news_sources"].default
@@ -47,7 +52,7 @@ class ProjectContractTests(unittest.TestCase):
 
         for source in sources:
             with self.subTest(source=source.get("name")):
-                self.assertIn(source.get("mode"), {"rss", "scrape"})
+                self.assertIn(source.get("mode"), {"rss", "scrape", "bluesky"})
                 self.assertTrue(source.get("url"))
                 self.assertIn("enabled", source)
 

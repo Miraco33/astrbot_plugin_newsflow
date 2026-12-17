@@ -94,19 +94,43 @@ class Settings(BaseSettings):
         },
         {
             "name": "Bloomberg",
-            "url": "https://feeds.bloomberg.com/markets/news.rss",
-            "enabled": False,
+            "url": "https://www.bloomberg.com/feeds/markets/news.rss",
+            "enabled": True,
+            "public_feed": "bloomberg",
+            "extra_channels": {
+                "Bloomberg Economics": "https://www.bloomberg.com/feeds/economics/news.rss",
+                "Bloomberg Technology": "https://www.bloomberg.com/feeds/technology/news.rss",
+                "Bloomberg Politics": "https://www.bloomberg.com/feeds/politics/news.rss",
+            },
+            "fetch_full_content": False,
             "category": "英文",
             "mode": "rss",
             "priority": 5,
             "max_articles": 20
         },
         {
-            "name": "Reuters",
-            "url": "https://feeds.reuters.com/reuters/topNews",
+            "name": "The Wall Street Journal",
+            "url": "https://feeds.content.dowjones.io/public/rss/WSJcomUSBusiness",
             "enabled": True,
+            "public_feed": "wsj",
+            "extra_channels": {
+                "WSJ.com: World News": "https://feeds.content.dowjones.io/public/rss/RSSWorldNews",
+                "Technology - WSJ.com": "https://feeds.content.dowjones.io/public/rss/RSSWSJD",
+            },
+            "fetch_full_content": False,
             "category": "英文",
             "mode": "rss",
+            "priority": 5,
+            "max_articles": 20
+        },
+        {
+            "name": "Reuters（Bluesky 发帖）",
+            "url": "https://public.api.bsky.app/xrpc/app.bsky.feed.getAuthorFeed?actor=reuters.com&filter=posts_no_replies&limit=50",
+            "enabled": True,
+            "public_feed": "reuters",
+            "fetch_full_content": False,
+            "category": "英文",
+            "mode": "bluesky",
             "exclude_keywords": ["sport", "football", "soccer", "basketball", "tennis", "cricket", "entertainment", "celebrity", "movie", "fashion"],
             "priority": 5,
             "max_articles": 20

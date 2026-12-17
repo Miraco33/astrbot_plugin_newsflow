@@ -1,3 +1,4 @@
+import hashlib
 import sqlite3
 import os
 from datetime import datetime, timedelta, timezone
@@ -512,6 +513,14 @@ class NewsStorage:
                 event_date,
             ):
                 saved += 1
+            # Remember only a second link actually displayed in a published card.
+            ref = news.get('also_reported')
+            if ref and ref.get('link') and ref['link'] != news.get('link'):
+                alias = 'reference-' + hashlib.sha256(ref['link'].encode('utf-8')).hexdigest()
+                self.save_event_fingerprint(
+                    alias, ref['source'], ref.get('title', ''), ref['link'],
+                    str(ref.get('published') or '')[:10] or event_date,
+                )
         self.clean_old_events(days=14)
         logger.info(f"已记录 {saved} 条实际发布事件")
         return saved

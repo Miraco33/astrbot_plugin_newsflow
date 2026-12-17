@@ -5,6 +5,7 @@ from datetime import datetime, timezone, timedelta
 from typing import List, Dict, Any, Optional
 from urllib.parse import urlsplit
 from ...core.config.config import settings
+from ..editorial import policy_stage, industry_signal
 from ...core.storage.storage import NewsStorage
 import logging
 
@@ -116,13 +117,22 @@ class NewsletterGenerator:
         all_news = []
         for cat, items in categorized.items():
             all_news.extend(items)
-        all_news.sort(key=lambda x: x.get('published', '') or '', reverse=True)
+        def display_order(item):
+            return (
+                not item.get('_supplemented_48h'),
+                bool(policy_stage(item)),
+                float(item.get('relevance_score') or 0) + int(industry_signal(item)),
+                float(item.get('novelty_score') or 0),
+                item.get('published') or '',
+            )
+
+        all_news.sort(key=display_order, reverse=True)
 
         items_html = ''
         for news in all_news:
             source = str(news.get('source', '未知') or '未知')
             published = str(news.get('published', '') or '')
-            topic = str(news.get('topic', '其他') or '其他')
+            topic = policy_stage(news) or str(news.get('topic', '其他') or '其他')
             summary = self._format_summary(
                 news.get('ai_summary', '') or self._generate_simple_summary(news)
             )
@@ -136,6 +146,16 @@ class NewsletterGenerator:
             else:
                 summary_html = f'<span class="brief-summary">{escape(summary)}</span>'
             source_initial = escape(source[0]) if source else '新'
+            reference_html = ''
+            ref = news.get('also_reported')
+            if ref:
+                label = escape(ref['source'])
+                if urlsplit(ref['link']).scheme.lower() in {'http', 'https'}:
+                    label = f'<a href="{escape(ref["link"], quote=True)}" target="_blank" rel="noopener">{label}</a>'
+                detail = escape(ref['detail'])
+                reference_html = f'<div class="brief-reference">{label}　{detail}</div>' if detail else (
+                    f'<div class="brief-reference">相关报道　{label}</div>'
+                )
 
             items_html += f'''
                 <article class="brief-card">
@@ -146,7 +166,7 @@ class NewsletterGenerator:
                             <span class="brief-topic">{escape(topic)}</span>
                             <span class="brief-time">{escape(published)}</span>
                         </div>
-                        {summary_html}
+                        {summary_html}{reference_html}
                     </div>
                 </article>'''
 
@@ -174,11 +194,13 @@ class NewsletterGenerator:
         .brief-card:last-child {{ border-bottom: 0; }}
         .source-mark {{ display: flex; align-items: center; justify-content: center; width: 42px; height: 42px; flex: 0 0 42px; border-radius: 8px; background: #dce9f4; color: #234a70; font-size: 19px; font-weight: 800; }}
         .brief-content {{ min-width: 0; flex: 1; }}
-        .brief-meta {{ display: flex; align-items: baseline; gap: 9px; margin-bottom: 8px; }}
+        .brief-meta {{ display: flex; flex-wrap: wrap; align-items: baseline; gap: 9px; margin-bottom: 8px; }}
         .brief-source {{ color: #234a70; font-size: 17px; font-weight: 750; }}
         .brief-topic {{ padding: 2px 7px; border-radius: 999px; background: #edf3f8; color: #4c6278; font-size: 12px; font-weight: 700; white-space: nowrap; }}
         .brief-time {{ color: #697789; font-size: 13px; white-space: nowrap; }}
         .brief-summary {{ display: block; color: #172236; font-size: 20px; font-weight: 550; line-height: 1.68; letter-spacing: 0; text-decoration: none; }}
+        .brief-reference {{ margin-top: 5px; font-size: 15px; color: #46596e; line-height: 1.5; }}
+        .brief-reference a {{ color: #234a70; }}
         .brief-summary:hover {{ color: #1d5c93; }}
         footer {{ margin: 22px 16px 0; padding-top: 16px; border-top: 1px solid #d8e0e8; text-align: center; color: #7d8998; font-size: 13px; }}
         @media (max-width: 390px) {{

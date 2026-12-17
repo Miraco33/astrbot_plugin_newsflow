@@ -10,6 +10,8 @@ from typing import List, Dict, Any, Optional
 from urllib.parse import urljoin, urlsplit
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from ...core.config.config import settings
+from .public_feeds import public_entries
+from ..editorial import excluded_keyword, priority, unusable_preview
 import logging
 
 logging.basicConfig(level=logging.INFO, format='%(asctime)s - %(name)s - %(levelname)s - %(message)s')
@@ -43,6 +45,8 @@ class NewsCollector:
             'timeout': timeout,
             'allow_redirects': True,
         }
+        if source.get('public_feed'):
+            request_kwargs.update(headers={'User-Agent': 'NewsFlow/2.0 RSS reader'}, allow_redirects=False)
         if source.get('proxy_mode') == 'bypass':
             session = requests.Session()
             session.trust_env = False
@@ -60,7 +64,9 @@ class NewsCollector:
             futures = {}
             for source in enabled_sources:
                 mode = source.get('mode', 'rss')
-                if mode == 'scrape':
+                if mode == 'bluesky':
+                    future = executor.submit(self._collect_public_feed, source)
+                elif mode == 'scrape':
                     future = executor.submit(self._collect_by_scraping, source)
                 else:
                     future = executor.submit(self._collect_by_rss, source)
@@ -79,7 +85,44 @@ class NewsCollector:
         logger.info(f"去重后剩余 {len(unique_news)} 条新闻")
         return unique_news
 
+    def _collect_public_feed(self, source: Dict[str, Any]) -> List[Dict[str, Any]]:
+        articles = {}
+        channels = [(None, source['url']), *source.get('extra_channels', {}).items()]
+        successful = 0
+        cutoff = datetime.now(timezone.utc) - timedelta(hours=24)
+        for channel, url in channels:
+            try:
+                response = self._request(url, source, timeout=15)
+                if response.status_code != 200:
+                    raise RuntimeError(f"HTTP {response.status_code}")
+                entries = public_entries(response, {**source, 'channel_title': channel}, self.proxies)
+                for entry in entries:
+                    news = self._parse_rss_entry(entry, source)
+                    if not news:
+                        continue
+                    current = datetime.fromisoformat(news['published']) >= cutoff
+                    policy, industry = priority(news)
+                    if channel and not (policy or industry):
+                        continue
+                    rank = (current, policy, industry, news['published'], bool(news['summary']))
+                    previous = articles.get(news['link'])
+                    if previous is None or rank > previous[0]:
+                        articles[news['link']] = (rank, news)
+                successful += 1
+            except (requests.RequestException, ValueError, RuntimeError, SyntaxError) as exc:
+                reason = str(exc) if type(exc) is RuntimeError else type(exc).__name__
+                logger.warning("公开频道读取失败 %s: %s", channel or source['name'], reason)
+        if not successful:
+            raise RuntimeError("所有公开频道均读取失败")
+        if not articles:
+            logger.warning("%s 公开频道没有可验证的近期新闻", source['name'])
+        limit = max(0, int(source['max_articles']))
+        ranked = sorted(articles.values(), key=lambda row: row[0], reverse=True)
+        return [news for _, news in ranked[:limit]]
+
     def _collect_by_rss(self, source: Dict[str, Any]) -> List[Dict[str, Any]]:
+        if source.get('public_feed'):
+            return self._collect_public_feed(source)
         response = self._request(source['url'], source, timeout=20)
         if response.status_code != 200:
             raise RuntimeError(f"RSS 请求失败: HTTP {response.status_code}")
@@ -105,12 +148,9 @@ class NewsCollector:
                 skipped_invalid += 1
                 continue
 
-            source_exclude = source.get('exclude_keywords', [])
-            if source_exclude:
-                text = f"{news['title']} {news['summary']}".lower()
-                if any(str(keyword).lower() in text for keyword in source_exclude):
-                    skipped_keyword += 1
-                    continue
+            if excluded_keyword(source, news['title'], news['summary']):
+                skipped_keyword += 1
+                continue
 
             should_fetch_content = source.get('fetch_full_content', True)
             if (
@@ -119,7 +159,7 @@ class NewsCollector:
                 and (not news['summary'] or len(news['summary']) < 100)
             ):
                 page_title, full_content = self._fetch_full_content(news['link'], source)
-                if full_content:
+                if full_content and not unusable_preview(source['name'], page_title, full_content):
                     news['summary'] = full_content
                     if page_title and len(page_title) >= 8:
                         news['title'] = page_title
@@ -176,6 +216,9 @@ class NewsCollector:
 
                 title = page_title if page_title and len(page_title) >= 8 else title
 
+                if unusable_preview(source['name'], title, summary):
+                    continue
+
                 content_hash = self._generate_hash(title + full_url)
                 now = datetime.now(timezone(timedelta(hours=8)))
                 news = {
@@ -229,7 +272,7 @@ class NewsCollector:
             if not summary and content:
                 summary = content
 
-            if not title:
+            if not title or unusable_preview(source['name'], title, summary):
                 return None
 
             published_iso = published_date.isoformat()
@@ -255,7 +298,7 @@ class NewsCollector:
                 'link': link,
                 'source': source['name'],
                 'published': published_iso,
-                '_publication_verified': True,
+                '_publication_verified': source.get('mode') != 'bluesky',
                 'collected_at': collected_at,
                 'category': source.get('category', '未分类'),
                 'content_hash': content_hash,
