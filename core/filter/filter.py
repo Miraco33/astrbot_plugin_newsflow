@@ -1999,14 +1999,14 @@ class AITranslator:
         foreign_news = [n for n in news_list if n.get('category', '') == '英文' and not n.get('translated')]
         if not foreign_news:
             logger.info("无需翻译的新闻")
-            return news_list
+            return self._displayable(news_list)
 
         logger.info(f"批量翻译 {len(foreign_news)} 条英文新闻")
         try:
             self._translate_batch_text(foreign_news)
         except Exception as e:
             logger.error(f"翻译过程出错: {e}")
-        return news_list
+        return self._displayable(news_list)
 
     async def translate_news_async(self, news_list: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
         if not self.is_available():
@@ -2015,17 +2015,42 @@ class AITranslator:
         foreign_news = [n for n in news_list if n.get('category', '') == '英文' and not n.get('translated')]
         if not foreign_news:
             logger.info("无需翻译的新闻")
-            return news_list
+            return self._displayable(news_list)
 
         logger.info(f"批量翻译 {len(foreign_news)} 条英文新闻")
         try:
             await self._translate_batch_text_async(foreign_news)
         except Exception as e:
             logger.error(f"翻译过程出错: {e}")
-        return news_list
+        return self._displayable(news_list)
+
+    @staticmethod
+    def _chinese_display(news):
+        for field in ('ai_summary', 'summary', 'title'):
+            text = str(news.get(field) or '').strip()
+            if (re.search(r'[\u4e00-\u9fff]', text) and not _summary_lacks_context(text)
+                    and not missing_qualification(news, text) and not ungrounded_quantity(news, text)):
+                return text
+        return ''
+
+    def _displayable(self, news_list):
+        ready = []
+        for news in news_list:
+            if news.get('category') == '英文':
+                display = self._chinese_display(news)
+                if not display:
+                    logger.warning("未取得通过校验的中文译文，本期跳过且不记为已发布（来源：%s）", news.get('source'))
+                    continue
+                if display != (news.get('ai_summary') or news.get('summary')):
+                    news['ai_summary'] = display
+            ready.append(news)
+        return ready
 
     @staticmethod
     def _translation_summary(news: Dict[str, Any]) -> str:
+        # A rejected model summary may have been replaced by the original English title.
+        if news.get('_summary_fallback') and news.get('summary'):
+            return str(news['summary'])[:300]
         return str(news.get('ai_summary', '') or news.get('summary', '') or '')[:300]
 
     def _apply_translation(
@@ -2037,6 +2062,10 @@ class AITranslator:
         original_title = news.get('title', '')
         clean_title = self._clean_translation_line(translated_title)
         clean_summary = _strip_speculative_impact_tail(self._clean_translation_line(translated_summary))
+        if clean_title and not re.search(r'[\u4e00-\u9fff]', clean_title):
+            clean_title = ''
+        if clean_summary and not re.search(r'[\u4e00-\u9fff]', clean_summary):
+            clean_summary = ''
         if clean_title and (ungrounded_quantity(news, clean_title) or missing_qualification(news, clean_title)):
             logger.warning("标题译文出现原文未给出的金额或比率，保留原标题")
             clean_title = ''
@@ -2060,6 +2089,8 @@ class AITranslator:
         news[display_field] = _ensure_summary_context(
             news.get(display_field, ''), news.get('title', '')
         )
+        if clean_title and not re.search(r'[\u4e00-\u9fff]', news.get(display_field, '')):
+            news['ai_summary'] = clean_title
         news['translated'] = int(bool(clean_title))
 
     def _apply_blocks(self, batch, result_text):
@@ -2083,6 +2114,9 @@ class AITranslator:
         for i, news in enumerate(batch):
             if i in translations and i not in ambiguous:
                 self._apply_translation(news, *translations[i])
+                if not self._chinese_display(news):
+                    logger.warning("翻译索引 %d 无可用中文，单独重试", i)
+                    self._translate_single_fallback(news)
             else:
                 logger.warning("翻译索引 %d 缺失、冲突或重复，单独重试", i)
                 self._translate_single_fallback(news)
@@ -2117,7 +2151,10 @@ Separate each item with a blank line.
             )
 
             if not result_text:
-                logger.warning(f"翻译批次返回空结果，共 {len(batch)} 条新闻未翻译")
+                logger.warning("翻译批次为空，仅重试缺少可用中文的条目")
+                for news in batch:
+                    if not self._chinese_display(news):
+                        self._translate_single_fallback(news)
                 continue
 
             self._apply_blocks(batch, result_text)
@@ -2152,7 +2189,8 @@ Summary: {summary}"""
             return
 
         self._apply_translation(news, lines[0], lines[1] if len(lines) >= 2 else '')
-        logger.info(f"逐条翻译回退成功: {title[:60]} -> {lines[0][:60]}")
+        if self._chinese_display(news):
+            logger.info("逐条翻译已获得可用中文")
 
     async def _translate_batch_text_async(self, news_batch: List[Dict[str, Any]]) -> None:
         batch_size = 5
@@ -2184,7 +2222,10 @@ Separate each item with a blank line.
             )
 
             if not result_text:
-                logger.warning(f"翻译批次返回空结果，共 {len(batch)} 条新闻未翻译")
+                logger.warning("翻译批次为空，仅重试缺少可用中文的条目")
+                for news in batch:
+                    if not self._chinese_display(news):
+                        await asyncio.to_thread(self._translate_single_fallback, news)
                 continue
 
             await asyncio.to_thread(self._apply_blocks, batch, result_text)

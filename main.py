@@ -22,7 +22,7 @@ from .core.filter.filter import AIClient
 from .rendering.playwright import NewsletterRenderer
 
 PLUGIN_NAME = "astrbot_plugin_newsflow"
-PLUGIN_VERSION = "2.1.0"
+PLUGIN_VERSION = "2.1.1"
 
 # ---- 任务状态追踪（内联，避免导入 app.py 触发 FastAPI 实例化） ----
 _task_status: dict = {}

@@ -68,6 +68,14 @@ def run_pipeline() -> tuple[Optional[str], Optional[str], dict]:
         translator = AITranslator()
         if translator.is_available():
             filtered = translator.translate_news(filtered)
+            if not filtered:
+                return (None, None, {
+                    "error": "没有通过中文译文校验的新闻，本次未发布简报",
+                    "reason": "no_displayable_news",
+                    "collected": len(news_list), "saved": saved_count, "filtered": 0,
+                })
+            selection_topics = dict(Counter(item.get("topic", "其他") for item in filtered))
+            selection_sources = dict(Counter(item.get("source", "未知") for item in filtered))
             for news in filtered:
                 if news.get('title_original'):
                     storage.update_translation(

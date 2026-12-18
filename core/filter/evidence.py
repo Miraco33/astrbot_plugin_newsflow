@@ -30,6 +30,7 @@ _UNITS = {
     "港元": "HKD",
     "日元": "JPY",
     "percent": "%",
+    "per cent": "%",
     "％": "%",
     "个百分点": "pp",
     "percentage points": "pp",
@@ -43,18 +44,35 @@ _VALUE = re.compile(
     r"(?P<num>\d+(?:,\d{3})*(?:\.\d+)?)\s*"
     r"(?P<scale>万亿|万|亿|million\b|billion\b|trillion\b|mn\b|bn\b|tn\b)?\s*"
     r"(?P<unit>人民币元|人民币|美元|欧元|英镑|港元|日元|元|yuan\b|%|％|个百分点|"
-    r"percentage points?|percent\b|个基点|基点|bps?\b|basis points?)?",
+    r"percentage[ -]points?\b|per ?cent\b|个基点|基点|bps?\b|basis[ -]points?\b)?",
     re.I,
 )
 
 
+_POINT_MOVE = re.compile(
+    r"\b(?P<size>three[ -]quarters?|quarter|half)"
+    r"(?:[ -]of)?(?:[ -]a)?[ -](?P<pct>percentage[ -])?points?\b",
+    re.I,
+)
+_RATE_CONTEXT = re.compile(
+    r"\b(?:interest[ -]rates?|rates?|central bank|fed|ecb|boe|boj|pboc|rba)\b", re.I
+)
+
+
 def quantities(text):
+    # A movement in percentage points is not a percentage level.
     values = set()
+    for move in _POINT_MOVE.finditer(text):
+        if not move["pct"] and not _RATE_CONTEXT.search(text):
+            continue
+        size = move["size"].lower()
+        bps = 75 if size.startswith("three") else 50 if size == "half" else 25
+        values.add(("bp", Decimal(bps)))
     for match in _VALUE.finditer(text):
         prefix, num, scale, unit = match.groups()
         if not (unit or prefix):
             continue
-        code = (unit or prefix).lower()
+        code = (unit or prefix).lower().replace("-", " ")
         code = {
             "us$": "$",
             "hk$": "港元",
@@ -62,7 +80,8 @@ def quantities(text):
             "percentage point": "pp",
         }.get(code, code)
         number = Decimal(num.replace(",", "")) * _SCALES.get((scale or "").lower(), 1)
-        values.add((_UNITS.get(code, code), number))
+        code = _UNITS.get(code, code)
+        values.add(("bp", number * 100) if code == "pp" else (code, number))
     return values
 
 
